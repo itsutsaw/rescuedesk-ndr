@@ -1,6 +1,6 @@
 # RescueDesk requirements and verified interfaces
 
-**Phase 0 · 22 December 2026 UTC.** Planning baseline for India AI Open Round 2, Forward Deployed Engineer Build. There is no application yet. The [scorecard](SCORING_CHECKLIST.md) defines evidence for completion. [Architecture](../ARCHITECTURE.md) describes the proposed implementation.
+**Phase 0 · 22 December 2026 UTC.** Planning baseline for India AI Open Round 2, Forward Deployed Engineer Build. This document preserves the original planning baseline. See [current implementation](../README.md) for Phase 1 scope. The [scorecard](SCORING_CHECKLIST.md) defines evidence for completion. [Architecture](../ARCHITECTURE.md) describes the proposed implementation.
 
 ## 1. Authority and scope
 

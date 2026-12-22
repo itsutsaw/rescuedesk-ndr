@@ -64,3 +64,21 @@ Start with an agreed small set of brands and a comparable manual cohort. Check f
 | 12–15 | Show a rejected pin, safe payment wording, STOP and takeover. Explain what the model can see. |
 | 15–18 | Role-play the incident. Discuss visibility, rollback and cuts under the five-day constraint. |
 | 18–20 | Show measured evaluation errors, cost assumptions, week-one indicators and remaining unknowns. |
+
+## Phase 1 decisions after approval
+
+The owner approved the planning baseline and authorized a local backend implementation for review. The earlier five-day plan remains an estimate. These choices make the first slice concrete.
+
+| Decision | Rationale and consequence |
+|---|---|
+| Use synchronous SQLAlchemy and HTTPX with short transactions | The pilot is quota-bound. Synchronous code keeps the transaction boundary visible. HTTP requests run outside database locks. A worker pass handles tenants serially, so quotas or outages can delay later tenants. |
+| Separate a minimal tenant directory from protected credentials | The recovery loop must find pending tenants after restart. A keyed UUID is enumerable internally. PostgreSQL protects credentials and all shipment records with forced row policies. Bindings are per key. Rotating the fingerprint key needs a data migration. |
+| Encrypt with Fernet and index with independent HMAC keys | The standard cryptography library handles authenticated encryption. A keyed lookup permits deduplication without storing plain AWBs or bearer values. Operational key rotation and a retention policy are outstanding. |
+| Use the action ledger as the recovery queue | A single table supports leases, recovery timing and idempotency. The first version allows one operation of a given kind per NDR. Different payloads and corrections to already reserved actions require review. A database trigger protects the original intent. |
+| Bound writes and ambiguous replays | Up to three dispatches with the original key and body, separated by checks against the remote history. A 90-second lease renews at dispatch. A ten-minute local safety cutoff sends unresolved actions to review. The TMS does not publish its deduplication lifetime. The cutoff provides no guarantee of that lifetime. |
+| Budget each read attempt and write using PostgreSQL time | A shared rolling 60.1-second window gives a small timing margin. Interactive read admission and retry budget is 20 seconds, background page budget 75 seconds and write admission budget 10 seconds. Each HTTP operation has separate timeouts. These are local budgets, not an end-to-end grading SLA. Missing or malformed Retry-After defaults to a 60-second pause. |
+| Restart feed scans at the first page | Upserts make a repeat scan safe after a crash or page movement. A durable poll schedule, fairness and progress cursor remain future work. The direct evaluator path will look up one AWB. |
+| Keep both evaluation routes behind a disabled flag | OpenAPI and response models are testable now. A valid call with the flag on returns 501 until the conversation engine is implemented. No credentials are accepted for processing by these stubs. |
+| Test with real PostgreSQL and a synthetic HTTP boundary | Concurrency, locks, RLS, migrations and recovery run in PostgreSQL. HTTPX controls the exact point of failure, including the gap after a remote commit. Phase 1 does not claim live end-to-end compatibility. |
+
+**Before Phase 2.** Connect confirmation to a stored proposal revision, implement tenant-scoped contact suppression across shipments and decide how to handle pending writes within the grader deadline. Today opt-out marks one shipment immediately and the worker honors its block. The current customerless backend cannot enforce contact-wide suppression. Obtain the TMS idempotency retention policy, approved operator correction procedure and replay guidance for longer outages.

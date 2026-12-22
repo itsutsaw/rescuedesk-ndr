@@ -1,6 +1,30 @@
 # RescueDesk architecture
 
-**Proposed system · Phase 0.** The database, modules and processes below are a design. No services, tables, migrations or endpoints have been implemented. Read the [verified interfaces](docs/REQUIREMENTS.md#3-tms-contract) before implementing the adapter.
+**Phase 1 implementation and approved design.** The sections below describe the full target system. The [README](README.md) documents the runnable backend and the [verified interfaces](docs/REQUIREMENTS.md#3-tms-contract) define the sandbox boundary.
+
+## What exists in Phase 1
+
+The FastAPI factory offers process liveness and optional contract stubs. No conversation, contact or UI is initiated. The Python intake service, dispatcher and worker are separate from the stubs. A caller binds a supplied credential with `bind` and uses the resulting scoped client for `lookup` or `scan`. The worker only recovers durable actions. It does not scan an evaluator tenant or initiate customer contact.
+
+| PostgreSQL relation | Identity and role |
+|---|---|
+| `tenants` | One opaque UUID derived from an independent keyed fingerprint of the tenant key. The worker enumerates IDs only. |
+| `credentials` | One per tenant with encrypted bearer key and shared pause deadline. No plaintext customer data. |
+| `quota_reservations` | Rolling timestamps under a per-credential row lock. Each HTTP attempt consumes a reservation. |
+| `shipments` | Unique tenant and AWB digest, encrypted AWB and most recently observed status, payment mode and shipment-level opt-out. |
+| `ndr_events` | Multiple failures per shipment, deduplicated by tenant and external NDR digest. Minimal failure context, no source phone or address. |
+| `actions` | One immutable command per tenant, NDR and action kind, with encrypted method, path and body, request digest, unique key, history evidence, due time, attempt counters and lease token. |
+| `timeline_events` | Ordered by identity sequence, tied to one shipment and NDR, optionally one action. Append-only to the runtime through row policies. Carries safe event codes, attempt numbers and timestamps. |
+
+All relations except the opaque tenant directory use forced PostgreSQL row-level security. Composite foreign keys tie records to their owning tenant and shipment. An unscoped transaction cannot read protected rows. A trusted process sets transaction-local context after credential binding. This does not defend against a compromised database owner. Use separate restricted runtime and migration roles in production.
+
+### Write and recovery example
+
+A trusted caller passes one confirmed afternoon booking to `Ledger.prepare`. The shipment lock serializes concurrent confirmations. A changed request for the same logical operation raises a conflict. A second transaction observes the same encrypted request and idempotency key before HTTP dispatch. A database trigger prevents editing that intent.
+
+`Dispatcher.run` claims a 90-second lease, rechecks the shipment, NDR and any required serviceability, then commits a dispatch marker and the protected digest and length of the prior timeline. A successful matching mutation response finalizes the ledger. After a lost reply, a shipment read showing the original prefix plus one matching booking and correct date and slot finalizes it without a second POST. The original key and bytes can be replayed only when evidence remains consistent and the retry budget permits. Conflicting history or exhausted retries go to review. A stale lease holder cannot overwrite a newer result.
+
+A competing caller receives the current ledger state. Phase 2 must wait for verified completion before returning a successful conversation turn. The current timeline captures ledger transitions and remote reconciliation outcomes. Full operator and message histories and mirrored remote timeline rows remain planned.
 
 ## 1. One workflow behind three entry points
 

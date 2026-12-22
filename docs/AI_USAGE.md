@@ -4,7 +4,7 @@ This file records assistance, verification and limits. It does not establish hum
 
 ## 22 December 2026 UTC · Phase 0
 
-**Assistant and direction.** OpenAI Codex assisted with requirements, analysis, contract checks and writing. The owner supplied the problem and archive, selected the stack and constraints, restricted this phase to planning, and explicitly authorized an isolated disposable sandbox tenant with synthetic probes. The owner has not yet reviewed or accepted these drafts.
+**Assistant and direction.** OpenAI Codex assisted with requirements, analysis, contract checks and writing. The owner supplied the problem and archive, selected the stack and constraints, restricted this phase to planning, and explicitly authorized an isolated disposable sandbox tenant with synthetic probes. The owner subsequently reviewed and approved the Phase 0 documents before authorizing Phase 1.
 
 | Activity | What AI did | Evidence and limits |
 |---|---|---|
@@ -21,6 +21,20 @@ This file records assistance, verification and limits. It does not establish hum
 ## 22 December 2026 UTC · Documentation publication
 
 The owner requested publication of the seven Phase 0 documents to [itsutsaw/rescuedesk-ndr](https://github.com/itsutsaw/rescuedesk-ndr). Codex checked the repository destination, visibility and initial empty state, compared the working files with the reviewed package, and updated the project instructions, repository decision and this log. GitHub reports creation at 10:25:29 UTC. The supplied brief does not give an official unlock timestamp. Only the seven Markdown files are in scope. Phase 1 remains pending.
+
+## 22 December 2026 UTC · Phase 1 contracts and reliability
+
+The owner authorized local implementation and requested review before moving further. Codex read the seven planning files, checked the public TMS documentation against the saved version, built the Python backend, migration, test doubles and test suite, and updated the development and architecture notes. No agent, frontend, live write, deployment, commit or push was part of this step.
+
+- Used uv for the dependency lock, SQLAlchemy with Psycopg, Alembic for schema generation and migration, and the cryptography library for protected storage. The migration was reviewed and extended with forced row policies and a trigger that protects action identity.
+- Used a temporary local PostgreSQL 16.2 installation outside the source tree and a non-superuser database owner. The tests use HTTPX MockTransport and synthetic values. No original conversations or shipment records were used as fixtures.
+- The first action run exposed ambiguous decoding of an empty opt-out object as a defaulted prepaid command. The saved action kind now selects the model explicitly. A later regression test exposed an opt-out observation rolled back with a rejected booking. Observations now commit separately. Extended the background read budget after identifying a quota problem on page 31 and tested all 40 pages with a controlled clock.
+- The final suite reported **53 passed, 0 failed, 0 skipped**. Ruff checks passed. Tested a migration round trip, a clean installation using the README, Alembic schema comparison, an empty recovery pass, a real Uvicorn health response and private database stop/restart. Tests simulate a crash by abandoning a durable lease and recreating the service and database connections. They do not prove behavior during an actual server power loss.
+- The evaluator handlers are contract stubs. The official 300-case harness, contact-wide consent enforcement, live deployment and operator workflow remain future work. The owner has not reviewed Phase 1 yet.
+
+## 22 December 2026 UTC · Independent review preparation
+
+The owner authorized a Phase 1 commit on `phase-1-review` and requested that `main` remain unchanged. Codex compared the checkout with the Phase 1 handoff, reran the complete test suite and reviewed the staged files and Git diff for accidental disclosure. The review preparation changes only documentation and branch metadata relative to the local handoff. The independent reviewer has yet to assess the implementation.
 
 ## Future entries
 
