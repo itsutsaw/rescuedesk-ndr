@@ -1,14 +1,17 @@
 # RescueDesk scoring checklist
 
-**Phase 1 review · 22 December 2026 UTC.** The base rubric totals 100, with up to 30 bonus. The IDs below identify requirements. No score is claimed. “Verified locally” refers to the named test evidence here using synthetic TMS responses. “Partial” means some required behavior remains untested or unimplemented. “Documented” covers written deliverables, “Planned” covers future tasks and “Deferred” identifies an explicit scope choice.
+**Phase 1 review · 23 December 2026 UTC.** The base rubric totals 100, with up to 30 bonus. The IDs below identify requirements. No score is claimed. “Verified locally” refers to the named test evidence here using synthetic TMS responses. “Partial” means some required behavior remains untested or unimplemented. “Documented” covers written deliverables, “Planned” covers future tasks and “Deferred” identifies an explicit scope choice.
 
-**Evidence.** The final `uv run pytest -q` run passed 53 tests with zero failures or skips on PostgreSQL 16.2 and Python 3.12.14. Ruff check and format checks passed. The clean setup applied the migration, Alembic found no pending changes, the recovery worker ran once and Uvicorn served `GET /health`. No live evaluator, customer or remote shipment mutation was used for these tests.
+**Correction review.** [GitHub Actions run 51301573433](https://github.com/itsutsaw/rescuedesk-ndr/actions/runs/51301573433) ran `uv run --locked pytest -q --tb=short` on commit `a7431de` with PostgreSQL 16 and Python 3.12.3. **70 passed, 0 failed, 0 skipped** in 11.53 seconds, covering all 53 original tests and 17 added cases. Alembic upgraded to head and detected no pending changes. Ruff lint and formatting checks passed.
+
+**Original Phase 1 evidence.** The 53-test baseline passed on PostgreSQL 16.2 and Python 3.12.14. The clean setup applied the migration, Alembic found no pending changes, the recovery worker ran once and Uvicorn served `GET /health`. No live evaluator, customer or remote shipment mutation was used for these tests.
 
 | IDs | Reproduction and limits |
 |---|---|
 | T1–T5 | [HTTP tests](../tests/test_tms.py) cover request binding, a 40-page synthetic feed, shifted-page rescan, malformed pagination, concurrent quota reservations, retries, 429 cooldown and error masking. [Action tests](../tests/test_actions.py) include overlapping tenant AWBs, committed-before-POST inspection, immutable intent and byte-identical retries after simulated restart. |
 | T6, C3, C4, S3 | The action tests exercise IST calendar boundaries, blocked unserviceable pins, remote opt-out and local shipment suppression. Outreach, customer input parsing, scheduling priority, contact-wide suppression and chat flows remain pending. |
 | W1–W5 | [Action tests](../tests/test_actions.py) cover all five mutations with lost acknowledgements, concurrent callers, expiry, conflicting or rewritten history, a malformed success body and a failed reconciliation read. A restart is simulated using a fresh worker, connection pool and durable rows. No bot success reply, desk actor, full customer timeline or review screen yet. |
+| C3, C4, W2–W5 | [Revision tests](../tests/test_revisions.py) cover a failed pin check, a first-POST 422, fresh confirmation, competing and duplicate corrections, replay, restart, blocked unsafe changes, transaction rollback and migration safety. Only the corrected action takes effect in the TMS double. Capturing actual customer confirmation and operator review remain open. |
 | S2, S5 | Masked test canaries, encrypted stored requests, tenant isolation, unscoped reads and cross-tenant dispatch failure were exercised. Production proxy configuration, backup handling and authenticated operators remain unverified. |
 | E1–E3 | [Contract tests](../tests/test_contracts.py) verify POST paths, exact model fields, JSON envelopes, disabled hooks and safe validation. Enabled requests return 501. No live conversation flow. |
 | E4–E6 | Phase 0 public clone and history verified. Official unlock timestamp unknown. [README](../README.md) tested for local setup. Phase 1 is on a dedicated review branch. Deployment, Playwright UI and owner walkthrough remain pending. |
@@ -53,9 +56,9 @@
 |---|---|---|---|---|
 | W1 | Persist confirmed mutations | Each of the five documented shipment operations produces its expected fields and event | Compare POST result and shipment GET to the [observed table](REQUIREMENTS.md#shipment-mutations-and-read-back) on isolated fixtures | Verified locally |
 | W2 | Survive a lost response | One remote booking, one local outcome and one logical success reply | TMS double commits then drops the response. Restart before commit locally. Reconcile or replay with original key | Partial |
-| W3 | Serialize competing actions | No second booking from repeated starts, two confirmations, a competing operator or a lease expiry | Concurrent PostgreSQL transactions and a delayed worker. Count timeline events remotely and locally | Partial |
+| W3 | Serialize competing actions | No second booking from repeated starts, two confirmations, a competing operator or a lease expiry | Race identical and competing corrections in PostgreSQL. Check one current revision and one remote effect. Exercise a delayed worker | Partial |
 | W4 | Audit the full lifecycle | Ordered per-shipment history covers all turns, policy, attempts, uncertainty, actor and final status | Reconstruct a complete case after restart. Reimport a repeated remote timeline and retain genuine distinct events | Partial |
-| W5 | Contain uncertainty | No premature success and no fresh key when reconciliation is inconclusive | Conflicting current slot, stale historical booking and exhausted retries lead to a visible review hold | Partial |
+| W5 | Contain uncertainty | No premature success and no fresh key when reconciliation is inconclusive | Try changing a pending, uncertain or verified booking. Check a 422 after a timeout, conflicting history and retry exhaustion. Verify the desk hold | Partial |
 
 ## Ops console · 15 points · M5
 

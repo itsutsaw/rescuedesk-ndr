@@ -36,6 +36,15 @@ The owner authorized local implementation and requested review before moving fur
 
 The owner authorized a Phase 1 commit on `phase-1-review` and requested that `main` remain unchanged. Codex compared the checkout with the Phase 1 handoff, reran the complete test suite and reviewed the staged files and Git diff for accidental disclosure. The review preparation changes only documentation and branch metadata relative to the local handoff. The independent reviewer has yet to assess the implementation.
 
+## 23 December 2026 UTC · Phase 1 corrections after independent review
+
+The owner reported that an independent reviewer passed the original 53 tests and found two failures. Codex reproduced both `intent_already_reserved` conflicts on the original branch using synthetic data. The ledger treated a failed pincode check and a definitive first-POST 422 as permanent reservations.
+
+- Codex updated the ledger, dispatcher, action model and Alembic migration. A newly confirmed change can supersede an action only with matching evidence of no effect. The original request, key, outcome and event history survive. The README, architecture, decision record and scorecard describe the change.
+- Codex added 17 cases in `tests/test_revisions.py`. They include concurrent requests, duplicate and stale commands, recovery after a simulated crash, blocked corrections after uncertain outcomes and a populated migration round trip with a refused lossy downgrade.
+- After the Cloud workspace became unavailable, Codex used the GitHub connection to finish the patch and added a [workflow](../.github/workflows/phase-1-review.yml) for pushes to the review branch. It requests read-only repository access and uses a private PostgreSQL socket, temporary keys and HTTPX test doubles. [Run 51301573433](https://github.com/itsutsaw/rescuedesk-ndr/actions/runs/51301573433) on `a7431de` reported **70 passed, 0 failed, 0 skipped**. Alembic upgrade and schema comparison, Ruff lint and formatting all passed.
+- The internal caller must attest to fresh confirmation for the changed request. Customer-facing confirmation capture, live TMS testing of these changes and independent re-review remain outstanding. No Phase 2 work or merge to main was performed.
+
 ## Future entries
 
 Append an entry for each material use. Include date, phase, assistant or tool if known, purpose, affected files, what was accepted or changed, validation actually run, outstanding risks and who reviewed it. Omit credentials, private prompts, identifying examples and customer content. Record failed attempts and corrections where they affect confidence. Distinguish proposed checks from completed results.

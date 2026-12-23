@@ -39,6 +39,10 @@ For an existing PostgreSQL installation, use [.env.example](.env.example) as the
 
 Keep the keys stable and private. Losing the encryption key prevents recovery. Changing the fingerprint key changes tenant and record identities. Store both outside the database. There is no global TMS key. The optional `TMS_TIMEOUT_SECONDS` controls HTTPX read/write timeout, default 5 seconds, maximum 10.
 
+### Upgrade an existing Phase 1 database
+
+Pause the API and workers, back up the database, then run `uv run --locked alembic upgrade head` and `uv run --locked alembic check`. Restart with the updated code. Migration `0002` preserves existing actions as revision 1. Downgrade to `0001` is refused once multiple revisions exist for a tenant, NDR and action kind.
+
 ### API and worker
 
 ```bash
@@ -70,7 +74,7 @@ uv run ruff format --check backend migrations tests
 uv run alembic check
 ```
 
-For the primary walkthrough, run `uv run pytest -v tests/test_actions.py -k 'restart or lost_response or parallel'`. Tests use HTTPX MockTransport and synthetic data. No external TMS writes or customer contact occur. A migration round trip runs only in an empty test schema. A downgrade to base drops all seven application tables. Back up data and pause workers before any real rollback.
+For the primary walkthrough, run `uv run pytest -v tests/test_actions.py -k 'restart or lost_response or parallel'`. Tests use HTTPX MockTransport and synthetic data. No external TMS writes or customer contact occur. Run `uv run --locked pytest -v tests/test_revisions.py` to trace corrections and recovery. Migration tests use disposable schemas with both empty and synthetic populated tables. A downgrade to base drops all seven application tables. Back up data and pause workers before any real rollback.
 
 ## Evaluation surface
 
@@ -85,7 +89,7 @@ Set `ENABLE_EVAL_API=true` in the API environment and restart to inspect the [ex
 
 1. [database.bind](backend/database.py) derives a tenant UUID from a keyed fingerprint of the supplied credential and stores its encrypted form. A worker can restore the same binding after a restart. Each transaction sets the tenant locally. The shared directory contains only opaque IDs.
 2. [TmsClient](backend/tms/client.py) loads that credential, restricts calls to the verified sandbox, and accounts for every attempt with a shared PostgreSQL quota. [intake](backend/intake.py) imports a single lookup or scans open pages. Repeating a scan is safe. A scheduled poller is still pending.
-3. [Ledger.prepare](backend/ledger.py) takes a validated, confirmed command. It locks the shipment, checks for conflicts and commits the immutable request and random idempotency key. No public route accepts a confirmation flag.
+3. [Ledger.prepare](backend/ledger.py) takes a validated, confirmed command. It locks the shipment, checks for conflicts and commits the immutable request and random idempotency key. A corrected address or slot needs fresh confirmation and [proof that the previous command had no effect](ARCHITECTURE.md#correcting-a-command-that-had-no-effect). The corrected command gets a new key. No public route accepts a confirmation flag.
 4. [Dispatcher.run](backend/dispatch.py) claims a lease, checks the live shipment and NDR, validates serviceability when needed and records dispatch before sending. A validated response proves a successful mutation. A timeout requires a fresh shipment read and matching new timeline evidence.
 5. [worker](backend/worker.py) recovers due actions, including expired leases. A retry can use only the saved request and key. A conflicting history, exhausted retries or an expired local replay window means human review. Only `verified` is success.
 

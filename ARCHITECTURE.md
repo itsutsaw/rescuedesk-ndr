@@ -13,18 +13,34 @@ The FastAPI factory offers process liveness and optional contract stubs. No conv
 | `quota_reservations` | Rolling timestamps under a per-credential row lock. Each HTTP attempt consumes a reservation. |
 | `shipments` | Unique tenant and AWB digest, encrypted AWB and most recently observed status, payment mode and shipment-level opt-out. |
 | `ndr_events` | Multiple failures per shipment, deduplicated by tenant and external NDR digest. Minimal failure context, no source phone or address. |
-| `actions` | One immutable command per tenant, NDR and action kind, with encrypted method, path and body, request digest, unique key, history evidence, due time, attempt counters and lease token. |
+| `actions` | One current revision per tenant, NDR and action kind. Each revision retains its immutable encrypted request, digest, unique key and revision number, plus its own state, evidence, due time, counters and lease. |
 | `timeline_events` | Ordered by identity sequence, tied to one shipment and NDR, optionally one action. Append-only to the runtime through row policies. Carries safe event codes, attempt numbers and timestamps. |
 
 All relations except the opaque tenant directory use forced PostgreSQL row-level security. Composite foreign keys tie records to their owning tenant and shipment. An unscoped transaction cannot read protected rows. A trusted process sets transaction-local context after credential binding. This does not defend against a compromised database owner. Use separate restricted runtime and migration roles in production.
 
 ### Write and recovery example
 
-A trusted caller passes one confirmed afternoon booking to `Ledger.prepare`. The shipment lock serializes concurrent confirmations. A changed request for the same logical operation raises a conflict. A second transaction observes the same encrypted request and idempotency key before HTTP dispatch. A database trigger prevents editing that intent.
+A trusted caller passes one confirmed afternoon booking to `Ledger.prepare`. The shipment lock serializes concurrent confirmations. An identical request returns the current action ID. A different request must pass the correction rules below. A second transaction observes the same encrypted request and idempotency key before HTTP dispatch. A database trigger prevents editing that intent.
 
 `Dispatcher.run` claims a 90-second lease, rechecks the shipment, NDR and any required serviceability, then commits a dispatch marker and the protected digest and length of the prior timeline. A successful matching mutation response finalizes the ledger. After a lost reply, a shipment read showing the original prefix plus one matching booking and correct date and slot finalizes it without a second POST. The original key and bytes can be replayed only when evidence remains consistent and the retry budget permits. Conflicting history or exhausted retries go to review. A stale lease holder cannot overwrite a newer result.
 
-A competing caller receives the current ledger state. Phase 2 must wait for verified completion before returning a successful conversation turn. The current timeline captures ledger transitions and remote reconciliation outcomes. Full operator and message histories and mirrored remote timeline rows remain planned.
+### Correcting a command that had no effect
+
+For example, the first POST for a morning slot returns a definitive HTTP 422. The customer confirms an evening slot. The trusted caller supplies `confirmed=True` for that exact change. Under the shipment lock, [the ledger](backend/ledger.py) locks the current action and checks its last append-only event. A correction requires an unleased, unverified action and one of these combinations.
+
+| Prior outcome | Required evidence | Decision |
+|---|---|---|
+| Address failed serviceability validation | `review`, zero dispatches, `unserviceable` at attempt 0 | Allow a newly confirmed address. Check the pin again before sending. |
+| TMS rejected an address or reattempt | `rejected`, one dispatch, `http_422` at attempt 1 | Allow a newly confirmed, different request of the same kind. |
+| Anything else, including missing evidence | Pending, dispatching, uncertain, verified, generic review, or any failure after an ambiguous POST | Keep the existing reservation. A later rejection cannot disprove an earlier effect. |
+
+The transaction marks the morning action `superseded`, appends that event and flushes the change to release its index entries. It then stores the evening action as revision 2 with a fresh key, recording `correction_confirmed` and `reserved`. A conflict or crash before commit rolls back both parts. The original state, key, request and timeline remain available. A crash after commit leaves only revision 2 eligible for recovery. Retries use its saved key and bytes.
+
+[Migration 0002](migrations/versions/0002_action_revisions.py) makes existing actions current revision 1. PostgreSQL enforces unique revision numbers and request digests within each tenant, NDR and kind. A delayed copy of a superseded request cannot create a third revision. Partial unique indexes enforce one current revision per kind and one active non-opt-out change per shipment. A check constraint prevents superseding leased, pending, uncertain or verified work. The ledger also checks the event evidence.
+
+Phase 1 trusts the internal caller to obtain fresh confirmation for each changed payload. The backend has no public confirmation flag. Capturing customer assent against a specific proposal remains future work.
+
+A competing dispatcher reads the action’s current state. Phase 2 must wait for verified completion before returning a successful conversation turn. The current timeline captures ledger transitions and remote reconciliation outcomes. Full operator and message histories and mirrored remote timeline rows remain planned.
 
 ## 1. One workflow behind three entry points
 
@@ -80,7 +96,7 @@ Keep three independent facts explicit. **Stage** describes conversational progre
 | Collecting → awaiting confirmation | Validate date/slot or address/serviceability, or clarify prepaid or refusal. Recap exactly one proposal with its revision. |
 | Awaiting confirmation → collecting | A correction or disagreement invalidates the old revision. Ambiguous input cannot authorize a write. |
 | Awaiting confirmation → applying | Verify explicit assent to the current revision, recheck fields, consent, current shipment and ownership, and persist one action. |
-| Applying → resolved or review | Verified action closes the local workflow. A rejection can return to collecting. Unknown effects stay pending for reconciliation. |
+| Applying → resolved, collecting or review | Verified action closes the local workflow. A proven no-effect rejection can return to collecting for fresh confirmation. Unknown effects remain protected during reconciliation and review. |
 | Any stage with withdrawal | Suppress immediately, invalidate queued contact, record opt-out intent and synchronize. Do not send after withdrawal. Review any in-flight non-consent action separately. |
 | No reply | After the configured delay send one reminder only if still silent and eligible. Another delay leads to a desk queue entry, never a second reminder. |
 | Abuse, off-topic or bargaining | Close abuse politely without mutation. Redirect unrelated questions. Decline promises and return to permitted options. A withdrawal takes precedence. |
@@ -103,7 +119,7 @@ These are logical relations, with scope to combine low-volume tables during revi
 | conversations | ndr_id, public token digest, channel, stage, owner, revision, language, first contact/reply, reminder and resolution times, disposition | Unique NDR. Globally unique random capability digest for E2 with a protected recoverable token for start replay. Index owner, state and age. |
 | messages | conversation_id, sequence, direction, sender, encrypted text, logical send identity, timestamp | Unique conversation sequence. Unique outbound identity for opening, reminder and each reply. Preserve separate inbound turns. |
 | proposals | conversation_id, revision, type, encrypted fields, digest, confirmed_by_turn, status | Unique conversation and revision. At most one live proposal per case. Persist an immutable confirmed revision. |
-| actions | shipment_id, ndr_id, proposal_id if applicable, kind, operation identity, idempotency key, encrypted path/body, digest, status, attempts, lease, next retry time, verified_at | Unique logical operation and key. A partial unique constraint allows only one active conflicting delivery change per shipment. Allow a separate, high-priority opt-out. |
+| actions | shipment_id, ndr_id, proposal_id if applicable, kind, revision, superseded, idempotency key, encrypted path/body, digest, status, attempts, lease, next retry time, verified_at | Unique key per tenant and one current revision per NDR and kind. Only one active conflicting delivery change per shipment. Allow a separate, high-priority opt-out. |
 | timeline_events | shipment_id, sequence, ndr_id, related message/action, actor, type, source, occurred_at, recorded_at, safe evidence | Append-only. Unique shipment sequence and source identity. Record attempt numbers and outcomes. Protect remote detail behind restricted storage. |
 | jobs | type, reference, due_at, lease owner/expiry, state, dedupe key, scan cursor | Unique dedupe key. Index runnable jobs. Recover expired leases under row locks. |
 | quota_reservations | credential fingerprint reference, reserved_at, request class | Serialize admission via tenant row and indexed rolling window. Include failed calls and retries. |
