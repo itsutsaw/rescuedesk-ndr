@@ -125,7 +125,12 @@ class Dispatcher:
         if isinstance(change, CorrectAddress):
             pin = self.client.pincode(change.pincode)
             if not (pin.valid and pin.serviceable):
-                raise TmsError("unserviceable")
+                with self.ledger.owned(claim) as (db, row, _):
+                    reason = (
+                        "unserviceable" if row.attempts == 0 else "unserviceable_after_dispatch"
+                    )
+                    finish(db, row, "review", reason)
+                return
 
         self._send(claim, change, before, request["path"], request["body"].encode())
 
@@ -149,6 +154,7 @@ class Dispatcher:
             if error.code == "quota_deferred":
                 raise
             with self.ledger.owned(claim) as (db, row, _):
+                # A rejection on replay says nothing about a prior ambiguous dispatch.
                 if error.code == "http_422" and row.attempts == 1:
                     finish(db, row, "rejected", error.code)
                     return

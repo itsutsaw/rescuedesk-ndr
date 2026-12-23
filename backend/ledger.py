@@ -49,6 +49,31 @@ def schedule_valid(change: Operation, now: datetime) -> bool:
     return 0 <= (change.date - today).days <= 3 and change.date.weekday() != 6
 
 
+def can_correct(db: Session, action: Action) -> bool:
+    """Require positive no-effect evidence, including for pre-migration actions."""
+    if action.lease is not None or action.verified_at is not None:
+        return False
+    outcome = (action.kind, action.state, action.attempts)
+    if outcome == ("address", "review", 0):
+        expected = "unserviceable"
+    elif outcome in {("address", "rejected", 1), ("reattempt", "rejected", 1)}:
+        expected = "http_422"
+    else:
+        return False
+
+    last = db.scalar(
+        select(Timeline)
+        .where(
+            Timeline.tenant_id == action.tenant_id,
+            Timeline.shipment_id == action.shipment_id,
+            Timeline.action_id == action.id,
+        )
+        .order_by(Timeline.sequence.desc())
+        .limit(1)
+    )
+    return last is not None and last.event == expected and last.attempt == action.attempts
+
+
 class Ledger:
     def __init__(self, engine: Engine, tenant: UUID, vault: Vault):
         self.engine = engine
@@ -58,7 +83,7 @@ class Ledger:
     def prepare(self, ndr_id: UUID, change: Operation, *, confirmed: bool) -> UUID:
         """Persist an already confirmed command. STOP needs no further confirmation."""
         stop = isinstance(change, OptOut)
-        if not stop and not confirmed:
+        if not stop and confirmed is not True:
             raise Conflict("confirmation_required")
         with transaction(self.engine, self.tenant) as db:
             ndr = db.get_one(Ndr, (self.tenant, ndr_id))
@@ -71,27 +96,36 @@ class Ledger:
                 separators=(",", ":"),
             )
             digest = self.vault.digest(f"{self.tenant}:{ndr_id}", request)
-            existing = db.scalar(
-                select(Action).where(
-                    Action.tenant_id == self.tenant,
-                    Action.ndr_id == ndr_id,
-                    Action.kind == change.kind,
-                )
+            revisions = select(Action).where(
+                Action.tenant_id == self.tenant,
+                Action.ndr_id == ndr_id,
+                Action.kind == change.kind,
             )
+            existing = db.scalar(revisions.where(~Action.superseded).with_for_update())
             if existing:
-                if existing.request_digest != digest:
+                if existing.request_digest == digest:
+                    return existing.id
+                if not can_correct(db, existing):
                     raise Conflict("intent_already_reserved")
-                return existing.id
+                # A delayed duplicate of an older command cannot become a new booking.
+                if db.scalar(revisions.where(Action.request_digest == digest)):
+                    raise Conflict("stale_revision")
 
             if stop:
                 shipment.opted_out = True
             else:
                 if shipment.opted_out or not schedule_valid(change, db_time(db)):
                     raise Conflict("ineligible")
+                if existing:
+                    existing.superseded = True
+                    record(db, existing, "superseded")
+                    # Release both partial unique indexes within this same transaction.
+                    db.flush()
                 other = db.scalar(
                     select(Action.id).where(
                         Action.tenant_id == self.tenant,
                         Action.shipment_id == shipment.id,
+                        ~Action.superseded,
                         Action.state.in_((*ACTIVE, "review")),
                         Action.kind != "opt-out",
                     )
@@ -104,11 +138,14 @@ class Ledger:
                 ndr_id=ndr_id,
                 shipment_id=shipment.id,
                 kind=change.kind,
+                revision=existing.revision + 1 if existing else 1,
                 encrypted_request=self.vault.seal(request),
                 request_digest=digest,
             )
             db.add(action)
             db.flush()
+            if existing:
+                record(db, action, "correction_confirmed")
             record(db, action, "reserved")
             return action.id
 
@@ -116,7 +153,7 @@ class Ledger:
         with transaction(self.engine, self.tenant) as db:
             action = db.get_one(Action, (self.tenant, action_id), with_for_update=True)
             now = db_time(db)
-            if action.state not in ACTIVE or action.due_at > now:
+            if action.superseded or action.state not in ACTIVE or action.due_at > now:
                 return None
             record(db, action, "lease_recovered" if action.lease else "claimed")
             action.lease = uuid4()
@@ -140,6 +177,7 @@ class Ledger:
                     select(Action.id)
                     .where(
                         Action.tenant_id == self.tenant,
+                        ~Action.superseded,
                         Action.state.in_(ACTIVE),
                         Action.due_at <= db_time(db),
                     )

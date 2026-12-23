@@ -81,6 +81,8 @@ class Action(Scoped, Base):
     shipment_id: Mapped[UUID]
     ndr_id: Mapped[UUID]
     kind: Mapped[str]
+    revision: Mapped[int] = mapped_column(server_default=text("1"))
+    superseded: Mapped[bool] = mapped_column(server_default=text("false"))
     idempotency_key: Mapped[UUID] = mapped_column(default=uuid4)
     encrypted_request: Mapped[bytes]
     request_digest: Mapped[str]
@@ -98,7 +100,23 @@ class Action(Scoped, Base):
             ["tenant_id", "shipment_id", "ndr_id"],
             ["ndr_events.tenant_id", "ndr_events.shipment_id", "ndr_events.id"],
         ),
-        UniqueConstraint("tenant_id", "ndr_id", "kind"),
+        UniqueConstraint("tenant_id", "ndr_id", "kind", "revision", name="uq_action_revision"),
+        UniqueConstraint("tenant_id", "ndr_id", "kind", "request_digest", name="uq_action_payload"),
+        CheckConstraint("revision > 0", name="ck_positive_revision"),
+        CheckConstraint(
+            "NOT superseded OR (lease IS NULL AND verified_at IS NULL AND "
+            "((kind = 'address' AND state = 'review' AND attempts = 0) OR "
+            "(kind IN ('address','reattempt') AND state = 'rejected' AND attempts = 1)))",
+            name="ck_superseded_outcome",
+        ),
+        Index(
+            "one_current_revision",
+            "tenant_id",
+            "ndr_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("NOT superseded"),
+        ),
         UniqueConstraint("tenant_id", "idempotency_key"),
         UniqueConstraint("tenant_id", "shipment_id", "id"),
         CheckConstraint(
@@ -111,7 +129,8 @@ class Action(Scoped, Base):
             "shipment_id",
             unique=True,
             postgresql_where=text(
-                "kind <> 'opt-out' AND state IN ('pending','dispatching','uncertain','review')"
+                "NOT superseded AND kind <> 'opt-out' "
+                "AND state IN ('pending','dispatching','uncertain','review')"
             ),
         ),
     )

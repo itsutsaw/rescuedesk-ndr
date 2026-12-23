@@ -1,0 +1,54 @@
+name: Phase 1 PostgreSQL checks
+
+on:
+  push:
+    branches: [phase-1-review]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install locked dependencies
+        run: |
+          pipx install uv
+          uv sync --locked --python 3.12
+      - name: Create private PostgreSQL databases
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export PGHOST="$RUNNER_TEMP/pg"
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGHOST/db" --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C
+          pg_ctl -D "$PGHOST/db" -l "$PGHOST/pg.log" -o "-c listen_addresses='' -k '$PGHOST'" -w start
+          createuser --no-superuser --no-createdb --no-createrole rescuedesk
+          createdb -O rescuedesk rescuedesk
+          createdb -O rescuedesk rescuedesk_test
+          umask 077
+          uv run --locked python - <<'PY'
+          import os
+          from urllib.parse import quote
+          from cryptography.fernet import Fernet
+
+          socket = quote(os.environ["PGHOST"], safe="")
+          with open(".env", "x") as out:
+              for name, db in [("DATABASE_URL", "rescuedesk"), ("TEST_DATABASE_URL", "rescuedesk_test")]:
+                  print(f"{name}=postgresql+psycopg://rescuedesk@/{db}?host={socket}", file=out)
+              for name in ("ENCRYPTION_KEY", "FINGERPRINT_KEY"):
+                  print(f"{name}={Fernet.generate_key().decode()}", file=out)
+          PY
+      - name: Run the complete test suite
+        run: uv run --locked pytest -q --tb=short
+      - name: Check the migration
+        run: |
+          uv run --locked alembic upgrade head
+          uv run --locked alembic check
+      - name: Check code style
+        run: |
+          uv run --locked ruff check backend migrations tests
+          uv run --locked ruff format --diff backend migrations tests
